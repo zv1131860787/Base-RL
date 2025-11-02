@@ -1,0 +1,22 @@
+
+compute_environment: LOCAL_MACHINE
+distributed_type: FSDP
+mixed_precision: bf16
+gpu_ids: all
+num_processes: null
+fsdp_config:
+  sharding_strategy: FULL_SHARD
+  offload_params: false
+  auto_wrap_policy: TRANSFORMER_BASED_WRAP
+  activation_checkpointing: true
+  sync_module_states: true
+  state_dict_type: FULL_STATE_DICT
+  limit_all_gathers: true
+  use_orig_params: false
+  forward_prefetch: true
+  backward_prefetch: BACKWARD_PRE
+  param_init_fn: true
+  cpu_checkpointing: false
+  pure_bf16: false
+  xla: false
+dynamo_backend: NO

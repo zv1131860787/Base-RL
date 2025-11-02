@@ -1,0 +1,9 @@
+
+compute_environment: LOCAL_MACHINE
+distributed_type: DEEPSPEED
+deepspeed_config:
+  deepspeed_config_file: configs/ds_zero3.json
+mixed_precision: bf16
+gpu_ids: all
+num_processes: null
+dynamo_backend: NO

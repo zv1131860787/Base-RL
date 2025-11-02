@@ -1,0 +1,2 @@
+{"prompt":"Q: 2+3 等于几？请在末尾输出 final_answer: <num>","ref_answer":"5"}
+{"prompt":"Q: 12*7 ？请逐步思考并输出 final_answer: <num>","ref_answer":"84"}
