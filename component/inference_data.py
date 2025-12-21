@@ -5,7 +5,8 @@ import os
 import re
 from dataclasses import dataclass
 from typing import Iterable, List, Sequence, Tuple
-
+from component.rewards import accuracy_reward
+from utils import answers_match
 
 @dataclass
 class PromptSample:
@@ -71,8 +72,6 @@ def write_jsonl_stream(
     pairs: Iterable[Tuple[str, str, int, int]],
     preview_first: bool = False,
     progress_every: int = 50,
-    answers: Sequence[str | None] | None = None,
-    md5s: Sequence[str | None] | None = None,
 ) -> Tuple[int, int, int]:
     def _normalize_text(text: str | None) -> str | None:
         if text is None:
@@ -84,34 +83,26 @@ def write_jsonl_stream(
     matched = 0
     total_eval = 0
     with open(out_path, "w", encoding="utf-8") as f:
-        for _, (prompt, response, sample_idx, choice_idx) in enumerate(pairs):
+        for _, (idx, prompt, answer, response) in enumerate(pairs):
             extracted_answer = _normalize_text(extract_boxed_answer(response))
-            reference_answer = None
-            if answers is not None and sample_idx < len(answers):
-                reference_answer = _normalize_text(answers[sample_idx])
-
-            md5 = None
-            if md5s is not None and sample_idx < len(md5s):
-                md5 = md5s[sample_idx]
+            reference_answer = answer
 
             is_true: bool | None = None
             if reference_answer is not None:
                 total_eval += 1
-                if extracted_answer is not None and extracted_answer == reference_answer:
+                if extracted_answer is not None and answers_match(extracted_answer, reference_answer):
                     is_true = True
                     matched += 1
                 else:
                     is_true = False
 
             record = {
+                "id": idx,
                 "prompt": prompt,
                 "response": response,
                 "is_true": is_true,
                 "extracted_answer": extracted_answer,
                 "reference_answer": reference_answer,
-                "sample_idx": sample_idx,
-                "choice_idx": choice_idx,
-                "md5": md5,
             }
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
             f.flush()

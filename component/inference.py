@@ -2,18 +2,40 @@
 from __future__ import annotations
 
 import argparse
+import json
 from dataclasses import dataclass
 from typing import Generator, Sequence, Tuple
 
 from transformers import AutoTokenizer
+from datasets import load_dataset
 
 from component.inference_data import load_prompts, write_jsonl_stream
+from component.mapper import gsm8k_to_prompt_mapper
+import hashlib
 
 SYSTEM_PROMPT = (
     "You are a careful math reasoning assistant. Solve the problem step by step, "
     "explain briefly, and put the final answer in \\boxed{...}."
 )
 
+def calculate_md5(data, encoding='utf-8'):
+    """
+    计算字符串或字节数据的MD5哈希值
+    
+    参数:
+        data: 要计算哈希值的字符串或字节数据
+        encoding: 字符串编码方式，默认为'utf-8'
+    
+    返回:
+        小写十六进制格式的MD5哈希字符串
+    """
+    md5_hash = hashlib.md5()
+    
+    if isinstance(data, str):
+        data = data.encode(encoding)
+    
+    md5_hash.update(data)
+    return md5_hash.hexdigest()
 
 def format_prompt(
     template: str,
@@ -70,12 +92,11 @@ def _generate_vllm(
     model_path: str,
     lora_path: str | None,
     tokenizer_path: str | None,
-    prompts: Sequence[str],
+    dataset_list: list | None,
     template: str,
-    system_prompt: str,
     gen_args: GenerationArgs,
     enable_thinking: bool = False,
-) -> Generator[Tuple[str, str, int], None, None]:
+) -> Generator[Tuple[Sequence[dict[str, str]], str, int, int], None, None]:
     try:
         from vllm import LLM, SamplingParams
         from vllm.lora.request import LoRARequest
@@ -108,31 +129,27 @@ def _generate_vllm(
     if tokenizer.padding_side != "left":
         tokenizer.padding_side = "left"
 
-    formatted_prompts = []
-    for prompt in prompts:
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": prompt},
-        ]
-        formatted_prompts.append(
-            format_prompt(
-                template,
-                messages,
-                tokenizer=tokenizer,
-                enable_thinking=enable_thinking,
-            )
-        )
+    formatted_prompts = [
+        [format_prompt(
+            template,
+            data["messages"],
+            tokenizer=tokenizer,
+            enable_thinking=enable_thinking,
+        ), data["answer"], data["id"]]
+        for data in dataset_list
+    ]
 
     for start in range(0, len(formatted_prompts), gen_args.batch_size):
         batch = formatted_prompts[start : start + gen_args.batch_size]
+        batch_messages = [temp[0] for temp in batch]
         outputs = llm.generate(
-            list(batch),
+            list(batch_messages),
             sampling_params=sampling_params,
             lora_request=lora_req,
         )
-        for index, (prompt, output) in enumerate(zip(batch, outputs)):
+        for index, (bth, output) in enumerate(zip(batch, outputs)):
             for choice_idx, curr_output in enumerate(output.outputs):
-                yield prompt, curr_output.text, index, choice_idx
+                yield bth[2], bth[0], bth[1], curr_output.text
 
 
 def _parse_args() -> argparse.Namespace:
@@ -141,6 +158,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--lora-path", default=None)
     parser.add_argument("--tokenizer-path", default=None)
     parser.add_argument("--prompts-file", required=True)
+    parser.add_argument("--prompts-format", default="parquet")
     parser.add_argument("--output", default="preds.jsonl")
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--temperature", type=float, default=0.7)
@@ -157,10 +175,9 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
-    prompt_samples = load_prompts(args.prompts_file)
-    raw_prompts = [sample.prompt for sample in prompt_samples]
-    reference_answers = [sample.answer for sample in prompt_samples]
-    md5s = [sample.md5 for sample in prompt_samples]
+    dataset = load_dataset(args.prompts_format, data_files=[args.prompts_file])["train"]
+    dataset = dataset.map(gsm8k_to_prompt_mapper, remove_columns=dataset.column_names)
+    dataset_list = [{"id": calculate_md5(sample["prompt"]), "messages": sample["prompt"], "answer": sample["solution"]}  for sample in dataset]
 
     gen_args = GenerationArgs(
         max_new_tokens=args.max_new_tokens,
@@ -176,9 +193,8 @@ def main() -> None:
         args.model_path,
         args.lora_path,
         args.tokenizer_path,
-        raw_prompts,
+        dataset_list,
         args.template,
-        SYSTEM_PROMPT.strip(),
         gen_args,
         enable_thinking=args.enable_thinking,
     )
@@ -187,8 +203,6 @@ def main() -> None:
         args.output,
         generator,
         preview_first=args.preview_first,
-        answers=reference_answers,
-        md5s=md5s,
     )
     print(f"Wrote {written} responses to {args.output}")
     if total_eval:
